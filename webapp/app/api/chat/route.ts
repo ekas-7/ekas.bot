@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import path from "path";
 import fs from "fs";
-import { isCodingQuestion } from "../../../lib/isCoding";
+// classifiers removed — route will accept all queries
 
 // Use node runtime because we read local files
 export const runtime = "nodejs";
@@ -28,14 +28,27 @@ function anonymizePreview(cleaned: CleanedMsg[] | null) {
   }));
 }
 
+function buildContextSnippet(cleaned: CleanedMsg[] | null, maxChars = 3000) {
+  if (!Array.isArray(cleaned) || cleaned.length === 0) return '';
+  // use the most recent messages
+  const recent = cleaned.slice(-80); // pick last 80 messages
+  let out = '';
+  for (const m of recent) {
+    const role = m.sender === 'ekas' ? 'mentor' : 'junior';
+    const text = (m.text || '').replace(/@\w+/g, '[redacted]').replace(/\s+/g, ' ').trim();
+    const line = `- ${role}: ${text}`;
+    if ((out + '\n' + line).length > maxChars) break;
+    out += (out ? '\n' : '') + line;
+  }
+  return out;
+}
+
 export async function POST(req: NextRequest) {
   const body = await req.json();
   const message = body?.message ?? "";
-  const codingCheck = isCodingQuestion(message);
-  if (!codingCheck.result) {
-    return NextResponse.json({ reply: "Sorry, I can only assist with coding or developer-related questions right now." });
-  }
   const apiKey = process.env.OPENAI_API_KEY;
+
+  // No classification — accept all queries and proceed to build context and forward to the model.
 
   // Try to fetch cleaned data from the public folder (works after deployment)
   let cleaned = null;
@@ -51,7 +64,15 @@ export async function POST(req: NextRequest) {
 
   // (no-op) coding check already applied earlier
 
-  const systemPrompt = `You are Ekas Guidance Bot — a friendly, patient mentor for junior developers. Use anonymized example snippets and curated guidance to answer junior-level questions. Keep responses short, encouraging, and action-oriented. Do not mention dataset sources or where examples came from.`;
+  const systemPrompt = `You are Ekas Guidance Bot — a friendly, patient mentor for junior developers.
+Use anonymized example snippets and curated guidance to answer junior-level questions. Keep responses short, encouraging, and action-oriented. Do not mention dataset sources or where examples came from.
+
+Special rules (short, follow them when relevant):
+- DSA / algorithms: if the user asks about DSA, problem-solving, or interview prep, recommend Striver's sheet (start with easy->medium, daily practice, review mistakes) and give a 3-step action plan.
+- Developer / career path: if the user asks about becoming a developer, recommend the "Kirat cohort" as a suggested learning path and give concrete next steps (projects, GitHub, interviews).
+- Machine Learning / ML: if the user asks about ML, recommend Andrew Ng's ML course as a starting point and give a short study plan (course, practice with projects/datasets).
+
+Always be concise, encouraging, and actionable. Do NOT reveal where your examples came from or that you used private chat exports.`;
 
   const contextNote = anonymized.length
     ? `Here are a few anonymized example snippets that illustrate the tone and kinds of guidance to prefer:\n${JSON.stringify(anonymized)}`
@@ -61,6 +82,11 @@ export async function POST(req: NextRequest) {
     { role: 'system', content: systemPrompt },
   ];
   if (contextNote) messagesForModel.push({ role: 'system', content: contextNote });
+  const contextSnippet = buildContextSnippet(cleaned, 3000);
+  if (contextSnippet) {
+    // add as assistant context (anonymized examples) but do NOT reveal provenance
+    messagesForModel.push({ role: 'assistant', content: `Anonymized recent examples:\n${contextSnippet}` });
+  }
   messagesForModel.push({ role: 'user', content: message });
 
   // If no API key, return safe debug info without revealing sources or raw data
@@ -79,7 +105,7 @@ export async function POST(req: NextRequest) {
         model: 'gpt-4o-mini',
         messages: messagesForModel,
         max_tokens: 600,
-        temperature: 0.7,
+        temperature: 0.2,
       }),
     });
 
