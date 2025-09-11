@@ -10,7 +10,7 @@ type Message = {
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([
     { role: "system", content: "You are Ekas Guidance Bot — respond like Ekas: friendly, concise, and helpful." },
-    { role: "assistant", content: "Hi, I'm Ekas Guidance Bot. Ask me anything about the data or Instagram bot setup." },
+    { role: "assistant", content: "Hi, I'm Ekas Guidance Bot." },
   ]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);

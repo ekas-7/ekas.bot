@@ -1,52 +1,83 @@
 import { NextRequest, NextResponse } from "next/server";
 import path from "path";
 import fs from "fs";
+import { isCodingQuestion } from "../../../lib/isCoding";
 
-const DATA_DIR = path.resolve(process.cwd(), "../scrappedjson/data");
+// Use node runtime because we read local files
+export const runtime = "nodejs";
 
-async function loadAllJson() {
+const CLEANED_MERGED = path.resolve(process.cwd(), "../scrappedjson/cleaned/merged_cleaned.json");
+
+async function loadCleaned() {
   try {
-    const files = await fs.promises.readdir(DATA_DIR);
-    const jsonFiles = files.filter((f) => f.endsWith(".json"));
-    const data: any[] = [];
-    for (const f of jsonFiles) {
-      try {
-        const content = await fs.promises.readFile(path.join(DATA_DIR, f), "utf-8");
-        data.push({ file: f, parsed: JSON.parse(content) });
-      } catch (e) {
-        // ignore parse errors
-      }
-    }
-    return data;
+    const raw = await fs.promises.readFile(CLEANED_MERGED, "utf-8");
+    return JSON.parse(raw);
   } catch (e) {
-    return [];
+    return null;
   }
+}
+
+type CleanedMsg = { sender?: string; text?: string; timestamp?: string | null };
+
+function anonymizePreview(cleaned: CleanedMsg[] | null) {
+  if (!Array.isArray(cleaned)) return [] as Array<{ role: string; text: string; time: string | null }>;
+  return cleaned.slice(0, 8).map((m: CleanedMsg) => ({
+    role: m.sender === 'ekas' ? 'mentor' : 'junior',
+    text: (m.text || '').slice(0, 200).replace(/@\w+/g, '[redacted]'),
+    time: m.timestamp || null,
+  }));
 }
 
 export async function POST(req: NextRequest) {
   const body = await req.json();
   const message = body?.message ?? "";
+  const codingCheck = isCodingQuestion(message);
+  if (!codingCheck.result) {
+    return NextResponse.json({ reply: "Sorry, I can only assist with coding or developer-related questions right now." });
+  }
   const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) return NextResponse.json({ error: "OPENAI_API_KEY not set" }, { status: 500 });
 
-  const dataset = await loadAllJson();
-  const systemPrompt = `You are Ekas Guidance Bot. Use the provided dataset (JSON files) to answer user questions where helpful. Keep answers concise, friendly, and first-person as Ekas.`;
+  // Try to fetch cleaned data from the public folder (works after deployment)
+  let cleaned = null;
+  try {
+    const base = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:3000';
+    const resp = await fetch(`${base}/cleaned/merged_cleaned.json`);
+    if (resp.ok) cleaned = await resp.json();
+  } catch (e) {
+    // fallback to local file if public copy isn't available
+    cleaned = await loadCleaned();
+  }
+  const anonymized = anonymizePreview(cleaned);
 
-  const prompt = `${systemPrompt}\n\nDataset summary (first 5 files): ${JSON.stringify(dataset.slice(0, 5))}\n\nUser: ${message}`;
+  // (no-op) coding check already applied earlier
+
+  const systemPrompt = `You are Ekas Guidance Bot — a friendly, patient mentor for junior developers. Use anonymized example snippets and curated guidance to answer junior-level questions. Keep responses short, encouraging, and action-oriented. Do not mention dataset sources or where examples came from.`;
+
+  const contextNote = anonymized.length
+    ? `Here are a few anonymized example snippets that illustrate the tone and kinds of guidance to prefer:\n${JSON.stringify(anonymized)}`
+    : "";
+
+  const messagesForModel = [
+    { role: 'system', content: systemPrompt },
+  ];
+  if (contextNote) messagesForModel.push({ role: 'system', content: contextNote });
+  messagesForModel.push({ role: 'user', content: message });
+
+  // If no API key, return safe debug info without revealing sources or raw data
+  if (!apiKey) {
+    return NextResponse.json({ debug: true, systemPrompt, anonymizedPreview: anonymized });
+  }
 
   try {
-    const resp = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
+    const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
       headers: {
-        "Content-Type": "application/json",
+        'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: "gpt-4o-mini",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: prompt },
-        ],
+        model: 'gpt-4o-mini',
+        messages: messagesForModel,
         max_tokens: 600,
         temperature: 0.7,
       }),
@@ -59,5 +90,3 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: e?.message ?? String(e) }, { status: 500 });
   }
 }
-
-export const runtime = "edge";
